@@ -143,8 +143,7 @@ esac
 
 export PATH=$PATH:$(go env GOPATH)/bin
 
-# custom functions
-
+# utility oc functions
 decode() {
   local secret_name="$1"
   local secret_key="$2"
@@ -158,5 +157,20 @@ decode() {
     oc get secret "$secret_name" -o json | jq '.data | map_values(@base64d)'
   else
     oc get secret "$secret_name" -o jsonpath="{.data.${secret_key}}" | base64 -d
+  fi
+}
+
+logs() {
+  local pod_name="$1"
+  local container_name="$2"
+  if [[ -z "$pod_name" ]]; then
+    echo "Usage: oclogs <pod> [container]"
+    return 1
+  fi
+
+  if [[ -n "$container_name" ]]; then
+    oc logs "$pod_name" -c "$container_name" -f
+  else
+    oc logs "$pod_name" -f
   fi
 }
