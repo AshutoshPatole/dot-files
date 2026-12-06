@@ -155,7 +155,7 @@ decode() {
   fi
 
   if [[ -z "$secret_key" ]]; then
-    oc get secret "$secret_name" -o jsonpath="{.data}"
+    oc get secret "$secret_name" -o json | jq '.data | map_values(@base64d)'
   else
     oc get secret "$secret_name" -o jsonpath="{.data.${secret_key}}" | base64 -d
   fi
