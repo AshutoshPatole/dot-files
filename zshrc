@@ -114,9 +114,7 @@ source $ZSH/oh-my-zsh.sh
 # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
 
-
-
-# custom 
+# custom
 alias ls="eza --icons --color=always --group-directories-first"
 alias ll="eza -alF --icons --color=always --group-directories-first"
 alias la="eza -a --icons"
@@ -133,14 +131,32 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # nvm (Node Version Manager) - autoload node/npm
 export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"                   # This loads nvm
+[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion" # This loads nvm bash_completion
 
 # ~/.zshrc.local: secrets + machine-specific PATHs
 [[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
 case "$(uname -s)" in
-  Darwin) [[ -f ~/.zshrc.darwin ]] && source ~/.zshrc.darwin ;;
-  Linux)  [[ -f ~/.zshrc.linux ]] && source ~/.zshrc.linux ;;
+Darwin) [[ -f ~/.zshrc.darwin ]] && source ~/.zshrc.darwin ;;
+Linux) [[ -f ~/.zshrc.linux ]] && source ~/.zshrc.linux ;;
 esac
 
 export PATH=$PATH:$(go env GOPATH)/bin
+
+# custom functions
+
+decode() {
+  local secret_name="$1"
+  local secret_key="$2"
+
+  if [[ -z "$secret_name" ]]; then
+    echo "Usage: ocsecret <secret-name> [key]"
+    return 1
+  fi
+
+  if [[ -z "$secret_key" ]]; then
+    oc get secret "$secret_name" -o jsonpath="{.data}"
+  else
+    oc get secret "$secret_name" -o jsonpath="{.data.${secret_key}}" | base64 -d
+  fi
+}
