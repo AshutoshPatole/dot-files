@@ -37,6 +37,7 @@ readonly CORE_PACKAGES=(
   fzf
   bat
   eza
+  starship
 )
 
 # Flag options
@@ -269,6 +270,14 @@ install_packages() {
           log_warn "Refer to https://github.com/eza-community/eza/blob/main/INSTALL.md to install eza."
         }
       fi
+
+      # Attempt to install starship if available in repos
+      if ! command -v starship >/dev/null 2>&1; then
+        run_as_root apt-get install -y starship >/dev/null 2>&1 || {
+          log_warn "'starship' is not available in standard apt repositories on this distribution."
+          log_warn "Refer to https://starship.rs/guide/#%F0%9F%9A%80-installation to install starship."
+        }
+      fi
       ;;
 
     pacman)
@@ -439,6 +448,10 @@ setup_symlinks() {
   # Zsh configs
   create_symlink "${SCRIPT_DIR}/zshrc" "${TARGET_HOME}/.zshrc"
   create_symlink "${SCRIPT_DIR}/zprofile" "${TARGET_HOME}/.zprofile"
+
+  # Bash configs
+  create_symlink "${SCRIPT_DIR}/bashrc" "${TARGET_HOME}/.bashrc"
+  create_symlink "${SCRIPT_DIR}/bash_profile" "${TARGET_HOME}/.bash_profile"
 
   # Powerlevel10k theme configuration (if present)
   if [[ -f "${SCRIPT_DIR}/p10k.zsh" ]]; then
