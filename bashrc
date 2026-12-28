@@ -130,7 +130,21 @@ fi
 # ==============================================================================
 
 export NVM_DIR="$HOME/.nvm"
-if [[ -s "$NVM_DIR/nvm.sh" ]]; then
+
+# Expose the default nvm node bin dir (cmd, wrangler, etc.) without sourcing nvm.sh
+if [[ -d "$NVM_DIR/versions/node" ]]; then
+  _nvm_default=""
+  [[ -r "$NVM_DIR/alias/default" ]] && _nvm_default="$(tr -d '[:space:]' < "$NVM_DIR/alias/default")"
+  _nvm_bins=( "$NVM_DIR"/versions/node/v"${_nvm_default}"*/bin )
+  [[ -d "${_nvm_bins[0]}" ]] || _nvm_bins=( "$NVM_DIR"/versions/node/v*/bin )
+  _nvm_bin="$(printf '%s\n' "${_nvm_bins[@]}" | sort -V | tail -n 1)"
+  if [[ -d "$_nvm_bin" && ":$PATH:" != *":$_nvm_bin:"* ]]; then
+    export PATH="$_nvm_bin:$PATH"
+  fi
+  unset _nvm_default _nvm_bins _nvm_bin
+fi
+
+if ! declare -F nvm >/dev/null 2>&1 && [[ -s "$NVM_DIR/nvm.sh" ]]; then
   _lazy_load_nvm() {
     unset -f nvm node npm npx pnpm yarn 2>/dev/null
     [[ -s "$NVM_DIR/nvm.sh" ]] && source "$NVM_DIR/nvm.sh"
