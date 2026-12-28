@@ -8,7 +8,8 @@
 #
 # Handles execution both as a standard user (prompting for sudo only when
 # installing system packages) and via sudo (safely delegating user-space
-# configurations like Oh My Zsh and symlinks to the invoking non-root user).
+# configurations like Oh My Zsh, Starship, and symlinks to the invoking
+# non-root user).
 
 set -euo pipefail
 
@@ -27,23 +28,23 @@ readonly COLOR_YELLOW=$'\033[0;33m'
 readonly COLOR_BLUE=$'\033[0;34m'
 readonly COLOR_BOLD=$'\033[1m'
 
-# Default CLI packages to install
-readonly CORE_PACKAGES=(
+# Common CLI packages installed regardless of shell choice
+readonly COMMON_PACKAGES=(
   git
   curl
-  zsh
   tmux
   neovim
   fzf
   bat
   eza
-  starship
 )
 
 # Flag options
 DRY_RUN=false
 SKIP_PACKAGES=false
 SKIP_OMZ=false
+SKIP_STARSHIP=false
+SELECTED_SHELL=""
 
 # Target user identification (populated by init_target_user)
 TARGET_USER=""
@@ -152,7 +153,10 @@ usage() {
 Usage: ${SCRIPT_NAME} [OPTIONS]
 
 One-shot automated development environment and dotfiles installer.
-Configures symlinks, installs core CLI tools, Oh My Zsh, Powerlevel10k, and plugins.
+Configures symlinks, installs core CLI tools, and sets up your preferred shell:
+  - zsh  : Oh My Zsh, Powerlevel10k, zsh-autosuggestions, zsh-syntax-highlighting
+  - bash : Starship prompt, bash-completion, enhanced readline & aliases
+  - both : Configures both Zsh and Bash
 Supports macOS and Linux.
 
 NOTE: You do NOT need to run this script with sudo directly.
@@ -161,16 +165,92 @@ installing system packages. If run with sudo, it automatically configures
 the invoking user's home directory instead of /root.
 
 OPTIONS:
-  -h, --help           Show this help message and exit.
-  -d, --dry-run        Print actions that would be performed without making changes.
-  --skip-packages      Skip package manager installations (brew/apt/dnf/pacman).
-  --skip-omz           Skip Oh My Zsh and plugin installations.
+  -h, --help             Show this help message and exit.
+  -d, --dry-run          Print actions that would be performed without making changes.
+  -s, --shell <SHELL>    Shell to configure: 'zsh', 'bash', or 'both'.
+                         Prompts interactively if omitted.
+      --skip-packages    Skip package manager installations (brew/apt/dnf/pacman).
+      --skip-omz         Skip Oh My Zsh and plugin installations.
+      --skip-starship    Skip Starship prompt installation.
 
 EXAMPLES:
   ./${SCRIPT_NAME}
-  ./${SCRIPT_NAME} --skip-packages
-  ./${SCRIPT_NAME} --dry-run
+  ./${SCRIPT_NAME} --shell bash
+  ./${SCRIPT_NAME} --shell zsh --skip-packages
+  ./${SCRIPT_NAME} --shell both --dry-run
 EOF
+}
+
+wants_zsh() {
+  [[ "${SELECTED_SHELL}" == "zsh" || "${SELECTED_SHELL}" == "both" ]]
+}
+
+wants_bash() {
+  [[ "${SELECTED_SHELL}" == "bash" || "${SELECTED_SHELL}" == "both" ]]
+}
+
+# Validates and normalizes the shell selection argument.
+normalize_shell_choice() {
+  local raw="$1"
+  local lower
+  lower="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]')"
+  case "${lower}" in
+    zsh|bash|both)
+      echo "${lower}"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Prompts the user to select which shell(s) to configure if not specified via --shell.
+select_shell() {
+  if [[ -n "${SELECTED_SHELL}" ]]; then
+    local normalized
+    if ! normalized="$(normalize_shell_choice "${SELECTED_SHELL}")"; then
+      log_error "Invalid shell option '${SELECTED_SHELL}'. Must be one of: zsh, bash, both."
+      exit 1
+    fi
+    SELECTED_SHELL="${normalized}"
+    return 0
+  fi
+
+  if [[ ! -t 0 ]]; then
+    SELECTED_SHELL="both"
+    log_info "Non-interactive session detected without --shell; defaulting to 'both'."
+    return 0
+  fi
+
+  printf "\n%bWhich shell would you like to configure?%b\n" "${COLOR_BOLD}" "${COLOR_RESET}"
+  printf "  1) zsh   (Oh My Zsh + Powerlevel10k)\n"
+  printf "  2) bash  (Starship prompt + bash-completion)\n"
+  printf "  3) both  (Configure both Zsh and Bash)\n"
+
+  local choice
+  while true; do
+    printf "Enter choice [1-3] (default: 3 - both): "
+    IFS= read -r choice || true
+    choice="${choice:-3}"
+    case "${choice}" in
+      1|zsh|ZSH)
+        SELECTED_SHELL="zsh"
+        break
+        ;;
+      2|bash|BASH)
+        SELECTED_SHELL="bash"
+        break
+        ;;
+      3|both|BOTH)
+        SELECTED_SHELL="both"
+        break
+        ;;
+      *)
+        log_warn "Invalid selection '${choice}'. Please enter 1 (zsh), 2 (bash), or 3 (both)."
+        ;;
+    esac
+  done
 }
 
 # Detects underlying operating system.
@@ -223,14 +303,27 @@ install_packages() {
 
   log_info "Detected OS: ${os_type} (Package manager: ${pkg_mgr})"
 
+  local packages=("${COMMON_PACKAGES[@]}")
+  if wants_zsh; then
+    packages+=(zsh)
+  fi
+  if wants_bash; then
+    packages+=(starship)
+  fi
+
   case "${pkg_mgr}" in
     brew)
+      local brew_packages=("${packages[@]}")
+      if wants_bash; then
+        # Upgrade macOS system bash (3.2) and provide bash-completion@2
+        brew_packages+=(bash bash-completion@2)
+      fi
       log_info "Installing packages via Homebrew (as ${TARGET_USER})..."
       if [[ "${DRY_RUN}" == true ]]; then
-        log_info "[DRY-RUN] brew install ${CORE_PACKAGES[*]}"
+        log_info "[DRY-RUN] brew install ${brew_packages[*]}"
         return 0
       fi
-      for pkg in "${CORE_PACKAGES[@]}"; do
+      for pkg in "${brew_packages[@]}"; do
         if run_as_target_user brew list "${pkg}" >/dev/null 2>&1; then
           log_info "Package '${pkg}' is already installed."
         else
@@ -244,7 +337,13 @@ install_packages() {
       log_info "Updating apt package list..."
       run_as_root apt-get update -y || log_warn "apt-get update encountered issues."
 
-      local apt_packages=(git curl zsh tmux neovim fzf bat)
+      local apt_packages=(git curl tmux neovim fzf bat)
+      if wants_zsh; then
+        apt_packages+=(zsh)
+      fi
+      if wants_bash; then
+        apt_packages+=(bash-completion)
+      fi
       for pkg in "${apt_packages[@]}"; do
         if dpkg -s "${pkg}" >/dev/null 2>&1; then
           log_info "Package '${pkg}' is already installed."
@@ -271,32 +370,41 @@ install_packages() {
         }
       fi
 
-      # Attempt to install starship if available in repos
-      if ! command -v starship >/dev/null 2>&1; then
-        run_as_root apt-get install -y starship >/dev/null 2>&1 || {
-          log_warn "'starship' is not available in standard apt repositories on this distribution."
-          log_warn "Refer to https://starship.rs/guide/#%F0%9F%9A%80-installation to install starship."
-        }
+      # Attempt to install starship via apt if available (older Ubuntu/Debian falls back to install_starship)
+      if wants_bash && ! command -v starship >/dev/null 2>&1; then
+        run_as_root apt-get install -y starship >/dev/null 2>&1 || true
       fi
       ;;
 
     pacman)
+      local pacman_packages=("${packages[@]}")
+      if wants_bash; then
+        pacman_packages+=(bash-completion)
+      fi
       log_info "Installing packages via pacman..."
-      run_as_root pacman -Syu --needed --noconfirm "${CORE_PACKAGES[@]}" || {
+      run_as_root pacman -Syu --needed --noconfirm "${pacman_packages[@]}" || {
         log_warn "pacman encountered issues installing some packages."
       }
       ;;
 
     dnf)
+      local dnf_packages=("${COMMON_PACKAGES[@]}")
+      if wants_zsh; then
+        dnf_packages+=(zsh)
+      fi
+      if wants_bash; then
+        dnf_packages+=(bash-completion)
+      fi
       log_info "Installing packages via dnf..."
-      run_as_root dnf install -y "${CORE_PACKAGES[@]}" || {
-        log_warn "dnf encountered issues installing some packages."
-      }
+      for pkg in "${dnf_packages[@]}"; do
+        run_as_root dnf install -y "${pkg}" || log_warn "Could not install '${pkg}' via dnf."
+      done
+      # Starship is not in standard Fedora/RHEL repos; install_starship handles fallback.
       ;;
 
     none)
       log_warn "No supported package manager (brew/apt/dnf/pacman) detected."
-      log_warn "Please ensure git, zsh, tmux, neovim, bat, and eza are installed manually."
+      log_warn "Please ensure required CLI tools (git, curl, tmux, neovim, fzf, bat, eza) are installed manually."
       ;;
   esac
 }
@@ -307,6 +415,10 @@ install_packages() {
 
 # Installs Oh My Zsh for TARGET_USER if not already present.
 install_oh_my_zsh() {
+  if ! wants_zsh; then
+    return 0
+  fi
+
   if [[ "${SKIP_OMZ}" == true ]]; then
     log_info "Skipping Oh My Zsh setup (--skip-omz specified)."
     return 0
@@ -333,7 +445,7 @@ install_oh_my_zsh() {
 
 # Clones or updates Powerlevel10k and custom plugins in TARGET_HOME.
 install_zsh_plugins() {
-  if [[ "${SKIP_OMZ}" == true ]]; then
+  if ! wants_zsh || [[ "${SKIP_OMZ}" == true ]]; then
     return 0
   fi
 
@@ -379,6 +491,57 @@ install_zsh_plugins() {
     else
       log_info "[DRY-RUN] git clone zsh-syntax-highlighting to ${syntax_dir}"
     fi
+  fi
+}
+
+# ==============================================================================
+# Starship Setup (Bash)
+# ==============================================================================
+
+is_starship_installed() {
+  command -v starship >/dev/null 2>&1 ||
+    [[ -x "${TARGET_HOME}/.local/bin/starship" ]] ||
+    [[ -x /opt/homebrew/bin/starship ]] ||
+    [[ -x /usr/local/bin/starship ]]
+}
+
+# Ensures Starship is installed for Bash users (falls back to official installer
+# when distro package managers such as apt or dnf lack a starship package).
+install_starship() {
+  if ! wants_bash; then
+    return 0
+  fi
+
+  if [[ "${SKIP_STARSHIP}" == true ]]; then
+    log_info "Skipping Starship setup (--skip-starship specified)."
+    return 0
+  fi
+
+  if is_starship_installed; then
+    log_info "Starship is already installed."
+    return 0
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    log_warn "'curl' is required to install Starship. Please install curl and re-run, or install Starship manually from https://starship.rs/."
+    return 0
+  fi
+
+  local bin_dir="${TARGET_HOME}/.local/bin"
+  log_info "Installing Starship prompt for '${TARGET_USER}' into ${bin_dir}..."
+  if [[ "${DRY_RUN}" == true ]]; then
+    log_info "[DRY-RUN] curl -fsSL https://starship.rs/install.sh | sh -s -- -b ${bin_dir} -y"
+    return 0
+  fi
+
+  run_as_target_user mkdir -p "${bin_dir}"
+  if run_as_target_user sh -c '
+    script="$(curl -fsSL https://starship.rs/install.sh)" &&
+    printf "%s\n" "$script" | sh -s -- -b "$1" -y
+  ' _ "${bin_dir}"; then
+    log_success "Starship installed successfully at ${bin_dir}/starship."
+  else
+    log_warn "Failed to install Starship automatically. Refer to https://starship.rs/guide/ to install manually."
   fi
 }
 
@@ -446,16 +609,20 @@ setup_symlinks() {
   create_symlink "${SCRIPT_DIR}/tmux.conf" "${TARGET_HOME}/.tmux.conf"
 
   # Zsh configs
-  create_symlink "${SCRIPT_DIR}/zshrc" "${TARGET_HOME}/.zshrc"
-  create_symlink "${SCRIPT_DIR}/zprofile" "${TARGET_HOME}/.zprofile"
+  if wants_zsh; then
+    create_symlink "${SCRIPT_DIR}/zshrc" "${TARGET_HOME}/.zshrc"
+    create_symlink "${SCRIPT_DIR}/zprofile" "${TARGET_HOME}/.zprofile"
+
+    # Powerlevel10k theme configuration (if present)
+    if [[ -f "${SCRIPT_DIR}/p10k.zsh" ]]; then
+      create_symlink "${SCRIPT_DIR}/p10k.zsh" "${TARGET_HOME}/.p10k.zsh"
+    fi
+  fi
 
   # Bash configs
-  create_symlink "${SCRIPT_DIR}/bashrc" "${TARGET_HOME}/.bashrc"
-  create_symlink "${SCRIPT_DIR}/bash_profile" "${TARGET_HOME}/.bash_profile"
-
-  # Powerlevel10k theme configuration (if present)
-  if [[ -f "${SCRIPT_DIR}/p10k.zsh" ]]; then
-    create_symlink "${SCRIPT_DIR}/p10k.zsh" "${TARGET_HOME}/.p10k.zsh"
+  if wants_bash; then
+    create_symlink "${SCRIPT_DIR}/bashrc" "${TARGET_HOME}/.bashrc"
+    create_symlink "${SCRIPT_DIR}/bash_profile" "${TARGET_HOME}/.bash_profile"
   fi
 }
 
@@ -463,34 +630,91 @@ setup_symlinks() {
 # Shell Verification
 # ==============================================================================
 
-verify_shell() {
-  local zsh_path
-  zsh_path="$(command -v zsh 2>/dev/null || true)"
-
-  if [[ -z "${zsh_path}" ]]; then
-    log_warn "Zsh is not installed or not in PATH."
-    return 0
-  fi
-
+get_user_login_shell() {
   local user_shell=""
   if command -v getent >/dev/null 2>&1; then
     user_shell="$(getent passwd "${TARGET_USER}" 2>/dev/null | cut -d: -f7 || true)"
   fi
+  if [[ -z "${user_shell}" ]] && command -v dscl >/dev/null 2>&1; then
+    user_shell="$(dscl . -read "/Users/${TARGET_USER}" UserShell 2>/dev/null | awk '{print $2}' || true)"
+  fi
   if [[ -z "${user_shell}" ]]; then
     user_shell="${SHELL:-}"
   fi
+  echo "${user_shell}"
+}
 
-  if [[ "${user_shell}" != *"/zsh" ]]; then
-    log_info "Note: Current default shell for '${TARGET_USER}' is ${user_shell:-unknown}."
-    log_info "To set zsh as the default shell, run:"
-    if [[ "${EUID}" -eq 0 ]]; then
-      printf "    %bchsh -s %s %s%b\n" "${COLOR_BOLD}" "${zsh_path}" "${TARGET_USER}" "${COLOR_RESET}"
-    else
-      printf "    %bchsh -s %s%b\n" "${COLOR_BOLD}" "${zsh_path}" "${COLOR_RESET}"
-    fi
+print_chsh_hint() {
+  local shell_path="$1"
+  if [[ "${EUID}" -eq 0 ]]; then
+    printf "    %bchsh -s %s %s%b\n" "${COLOR_BOLD}" "${shell_path}" "${TARGET_USER}" "${COLOR_RESET}"
   else
-    log_success "Zsh is already the default shell for '${TARGET_USER}'."
+    printf "    %bchsh -s %s%b\n" "${COLOR_BOLD}" "${shell_path}" "${COLOR_RESET}"
   fi
+}
+
+verify_shell() {
+  local user_shell
+  user_shell="$(get_user_login_shell)"
+
+  local zsh_path=""
+  local bash_path=""
+  if wants_zsh; then
+    zsh_path="$(command -v zsh 2>/dev/null || true)"
+    if [[ -z "${zsh_path}" ]]; then
+      log_warn "Zsh is not installed or not in PATH."
+    fi
+  fi
+  if wants_bash; then
+    if [[ -x /opt/homebrew/bin/bash ]]; then
+      bash_path="/opt/homebrew/bin/bash"
+    elif [[ -x /usr/local/bin/bash ]]; then
+      bash_path="/usr/local/bin/bash"
+    else
+      bash_path="$(command -v bash 2>/dev/null || true)"
+    fi
+    if [[ -z "${bash_path}" ]]; then
+      log_warn "Bash is not installed or not in PATH."
+    fi
+  fi
+
+  case "${SELECTED_SHELL}" in
+    zsh)
+      [[ -z "${zsh_path}" ]] && return 0
+      if [[ "${user_shell}" != *"/zsh" ]]; then
+        log_info "Note: Current default shell for '${TARGET_USER}' is ${user_shell:-unknown}."
+        log_info "To set zsh as the default shell, run:"
+        print_chsh_hint "${zsh_path}"
+      else
+        log_success "Zsh is already the default shell for '${TARGET_USER}'."
+      fi
+      ;;
+    bash)
+      [[ -z "${bash_path}" ]] && return 0
+      if [[ "${user_shell}" != "${bash_path}" ]]; then
+        log_info "Note: Current default shell for '${TARGET_USER}' is ${user_shell:-unknown}."
+        if [[ -f /etc/shells ]] && ! grep -qxF "${bash_path}" /etc/shells; then
+          log_info "First register ${bash_path} in /etc/shells:"
+          printf "    %becho %s | sudo tee -a /etc/shells%b\n" "${COLOR_BOLD}" "${bash_path}" "${COLOR_RESET}"
+        fi
+        log_info "To set bash as the default shell, run:"
+        print_chsh_hint "${bash_path}"
+      else
+        log_success "Bash (${bash_path}) is already the default shell for '${TARGET_USER}'."
+      fi
+      ;;
+    both)
+      log_info "Current default shell for '${TARGET_USER}' is ${user_shell:-unknown}."
+      if [[ -n "${zsh_path}" && "${user_shell}" != *"/zsh" ]]; then
+        log_info "To switch default shell to zsh:"
+        print_chsh_hint "${zsh_path}"
+      fi
+      if [[ -n "${bash_path}" && "${user_shell}" != "${bash_path}" ]]; then
+        log_info "To switch default shell to bash:"
+        print_chsh_hint "${bash_path}"
+      fi
+      ;;
+  esac
 }
 
 # ==============================================================================
@@ -508,12 +732,29 @@ main() {
         DRY_RUN=true
         shift
         ;;
+      -s|--shell)
+        if [[ $# -lt 2 ]]; then
+          log_error "Option '$1' requires an argument (zsh, bash, or both)."
+          usage
+          exit 1
+        fi
+        SELECTED_SHELL="$2"
+        shift 2
+        ;;
+      --shell=*)
+        SELECTED_SHELL="${1#*=}"
+        shift
+        ;;
       --skip-packages)
         SKIP_PACKAGES=true
         shift
         ;;
       --skip-omz)
         SKIP_OMZ=true
+        shift
+        ;;
+      --skip-starship)
+        SKIP_STARSHIP=true
         shift
         ;;
       *)
@@ -525,11 +766,13 @@ main() {
   done
 
   init_target_user
+  select_shell
 
   printf "%b=======================================================%b\n" "${COLOR_BOLD}" "${COLOR_RESET}"
   printf "%b Dotfiles & Environment Setup Script%b\n" "${COLOR_BOLD}" "${COLOR_RESET}"
   printf "%b Source: %s%b\n" "${COLOR_BLUE}" "${SCRIPT_DIR}" "${COLOR_RESET}"
   printf "%b Target User: %s (Home: %s)%b\n" "${COLOR_GREEN}" "${TARGET_USER}" "${TARGET_HOME}" "${COLOR_RESET}"
+  printf "%b Target Shell: %s%b\n" "${COLOR_BLUE}" "${SELECTED_SHELL}" "${COLOR_RESET}"
   if [[ "${IS_SUDO_INVOCATION}" == true ]]; then
     printf "%b [SUDO INVOCATION DETECTED]%b System packages -> root; User configs -> %s\n" \
       "${COLOR_YELLOW}" "${COLOR_RESET}" "${TARGET_USER}"
@@ -539,11 +782,19 @@ main() {
   install_packages
   install_oh_my_zsh
   install_zsh_plugins
+  install_starship
   setup_symlinks
   verify_shell
 
-  printf "\n%b✔ Setup complete for %s!%b Open a new shell or run %bsource ~/.zshrc%b to apply.\n" \
-    "${COLOR_GREEN}" "${TARGET_USER}" "${COLOR_RESET}" "${COLOR_BOLD}" "${COLOR_RESET}"
+  local apply_hint=""
+  case "${SELECTED_SHELL}" in
+    zsh)  apply_hint="source ~/.zshrc" ;;
+    bash) apply_hint="source ~/.bash_profile" ;;
+    both) apply_hint="source ~/.zshrc (zsh) or source ~/.bash_profile (bash)" ;;
+  esac
+
+  printf "\n%b✔ Setup complete for %s!%b Open a new shell or run %b%s%b to apply.\n" \
+    "${COLOR_GREEN}" "${TARGET_USER}" "${COLOR_RESET}" "${COLOR_BOLD}" "${apply_hint}" "${COLOR_RESET}"
 }
 
 main "$@"
